@@ -47,6 +47,11 @@ namespace Nexus.Lutron.GrafikEyeQs.Driver
 
         private string _currentlyPolling = string.Empty;
 
+        private bool _lastReportedOnline = false;
+
+        private int _consecutiveFailedResponses = 0;
+        private int _consecutiveFailureThreshold = 2;
+
         public string DeviceName { get; set; }
 
         public ComPort DeviceComPort { get; set; }
@@ -511,13 +516,17 @@ namespace Nexus.Lutron.GrafikEyeQs.Driver
 
             this.LoggingService.Log(this, LoggingLevels.Errors, $"{DeviceName} CommUtil: Strikeout:");
 
-            if (this.IsConnected || this.Communicating)
+            if (_consecutiveFailedResponses >= _consecutiveFailureThreshold)
             {
-                this.IsConnected = false;
-                this.Communicating = false;
-                this.Initialized = false;
-                OnConnectedChange?.Invoke(false);
-                this.DebuggerService.Debug(this, DebuggingLevels.Info, $"{DeviceName} Driver: Device not responding, reporting offline.");
+                if (this.IsConnected || this.Communicating)
+                {
+                    this.IsConnected = false;
+                    this.Communicating = false;
+                    this.Initialized = false;
+                    _lastReportedOnline = false;
+                    OnConnectedChange?.Invoke(false);
+                    this.DebuggerService.Debug(this, DebuggingLevels.Info, $"{DeviceName} Driver: Device not responding after {_consecutiveFailedResponses} failures, reporting offline.");
+                }
             }
 
             Reconnect();
@@ -566,19 +575,8 @@ namespace Nexus.Lutron.GrafikEyeQs.Driver
 
             this.LoggingService.Log(this, LoggingLevels.Errors, $"{DeviceName} CommUtil: FailedResponse:");
 
-            if (this.IsConnected || this.Communicating)
-            {
-                this.IsConnected = false;
-                this.Communicating = false;
-                this.Initialized = false;
-                OnConnectedChange?.Invoke(false);
-                this.DebuggerService.Debug(this, DebuggingLevels.Info, $"{DeviceName} Driver: Device response timeout, reporting offline.");
-            }
-
-            if (AutoReconnect)
-            {
-                Reconnect();
-            }
+            _consecutiveFailedResponses++;
+            this.DebuggerService.Debug(this, DebuggingLevels.Info, $"{DeviceName} Driver: Consecutive failed responses: {_consecutiveFailedResponses}/{_consecutiveFailureThreshold}");
         }
         
 
@@ -589,6 +587,12 @@ namespace Nexus.Lutron.GrafikEyeQs.Driver
                 string receivedString = response;
 
                 this.DebuggerService.Debug(this, DebuggingLevels.Info, $"{DeviceName} Driver: received: {receivedString}");
+
+                if (_consecutiveFailedResponses > 0)
+                {
+                    this.DebuggerService.Debug(this, DebuggingLevels.Info, $"{DeviceName} Driver: Response received after {_consecutiveFailedResponses} failures, resetting counter.");
+                    _consecutiveFailedResponses = 0;
+                }
 
                 bool matchedPresetFeedback = false;
                 bool matchedVersionHeartbeat = false;
@@ -606,6 +610,7 @@ namespace Nexus.Lutron.GrafikEyeQs.Driver
                     if (IsVersionHeartbeatResponse(trimmedLine))
                     {
                         matchedVersionHeartbeat = true;
+                        this.DebuggerService.Debug(this, DebuggingLevels.Info, $"{DeviceName} Driver: Heartbeat response matched: {trimmedLine}");
                     }
 
                     if (TryParsePresetFeedback(trimmedLine, out var integrationId, out var componentNumber, out var actionNumber))
@@ -630,8 +635,16 @@ namespace Nexus.Lutron.GrafikEyeQs.Driver
                 {
                     this.Communicating = true;
                     this.IsConnected = true;
-                    OnConnectedChange?.Invoke(true);
-                    this.DebuggerService.Debug(this, DebuggingLevels.Info, $"{DeviceName} Driver: Serial device response received, reporting online.");
+                    if (!_lastReportedOnline)
+                    {
+                        _lastReportedOnline = true;
+                        OnConnectedChange?.Invoke(true);
+                        this.DebuggerService.Debug(this, DebuggingLevels.Info, $"{DeviceName} Driver: Serial device response received, reporting online.");
+                    }
+                }
+                else if (this.IsConnected)
+                {
+                    _lastReportedOnline = true;
                 }
 
                 this.Initialized = true;
@@ -714,6 +727,8 @@ namespace Nexus.Lutron.GrafikEyeQs.Driver
                 this.Communicating = obj;
 
                 this.IsConnected = obj;
+
+                _lastReportedOnline = obj;
 
                 OnConnectedChange?.Invoke(obj);
 
